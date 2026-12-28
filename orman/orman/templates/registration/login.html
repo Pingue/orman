@@ -120,6 +120,7 @@ async function signInWithPasskey() {
       id: cred.id,
       rawId: bufferToB64url(cred.rawId),
       type: cred.type,
+      next: document.querySelector('input[name=next]').value,
       response: {
         clientDataJSON: bufferToB64url(cred.response.clientDataJSON),
         authenticatorData: bufferToB64url(cred.response.authenticatorData),

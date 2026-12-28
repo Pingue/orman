@@ -13,7 +13,8 @@ from django.conf import settings
 from django.contrib import admin
 from django.urls import path, include
 from django.views.static import serve as _serve_media
-from . import views
+from allauth.idp.oidc.views import configuration as _oauth_metadata
+from . import oauth, views
 
 _social_urls = [
     path("accounts/social/", include("allauth.urls")),
@@ -39,11 +40,26 @@ urlpatterns = [
 
     # MCP server (bearer-token authenticated — see mcp_server.py).
     path("mcp/", views.mcp_endpoint, name="mcp_endpoint"),
+    # Also served without the slash: APPEND_SLASH's 301 makes most HTTP clients
+    # retry the POST as a GET, which this POST-only endpoint answers with a 405.
+    path("mcp", views.mcp_endpoint),
+
+    # OAuth sign-in for MCP clients (see oauth.py). The disabled routes must
+    # stay above the include that would otherwise serve them.
+    path(".well-known/oauth-protected-resource", oauth.protected_resource_metadata),
+    path(".well-known/oauth-protected-resource/mcp/", oauth.protected_resource_metadata, name="mcp_resource_metadata"),
+    path(".well-known/oauth-protected-resource/mcp", oauth.protected_resource_metadata, {"slash": ""}, name="mcp_resource_metadata_noslash"),
+    path(".well-known/oauth-authorization-server", _oauth_metadata),
+    path("identity/o/device", oauth.disabled),
+    path("identity/o/api/device/code", oauth.disabled),
+    path("identity/o/logout", oauth.disabled),
+    path("", include("allauth.idp.urls")),
 
     # Member-facing pages (top-left navbar dropdown).
     path("profile/", views.profile, name="profile"),
     path("profile/theme/", views.update_theme, name="update_theme"),
     path("announcement/<int:id>/dismiss/", views.dismiss_announcement, name="dismiss_announcement"),
+    path("disconnect_mcp_client/", views.disconnect_mcp_client, name="disconnect_mcp_client"),
     path("regenerate_mcp_token/", views.regenerate_mcp_token, name="regenerate_mcp_token"),
     path("events/", views.events, name="events"),
     path("music/", views.music, name="music"),

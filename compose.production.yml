@@ -32,6 +32,7 @@ services:
       CSRF_TRUSTED_ORIGINS: https://${DOMAIN}
       DB_PATH: /app/db/db.sqlite3
       DEBUG: "False"
+      MCP_OAUTH_CLIENT_URL_PREFIXES: ${MCP_OAUTH_CLIENT_URL_PREFIXES:-https://claude.ai/oauth/}
       EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.smtp.EmailBackend}
       EMAIL_HOST: ${EMAIL_HOST:-localhost}
       EMAIL_PORT: ${EMAIL_PORT:-587}

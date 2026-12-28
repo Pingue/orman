@@ -39,7 +39,7 @@ email threads.
   section, or all active members) lists with sync status tracking.
 - **Home page & calendar** — admin-editable public homepage content and
   carousel, plus a per-member private iCal feed of upcoming events.
-- **MCP server** — a bearer-token-authenticated `/mcp/` endpoint exposing
+- **MCP server** — a `/mcp/` endpoint (OAuth sign-in or bearer token) exposing
   admin operations as MCP tools, so an LLM agent can manage the roster,
   rehearsals, or repertoire on a member's behalf.
 
@@ -95,6 +95,18 @@ All configuration is via environment variables — see
 [`.env.example`](.env.example) for the full list (required values, email
 backend options, and production-only settings like `DOMAIN` and
 `ACME_EMAIL`).
+
+### Connecting Claude
+
+Add `https://<your-domain>/mcp/` as a custom connector in Claude and choose
+OAuth sign-in. Claude sends you to Orman to log in and approve access; it then
+acts with your own member or admin permissions. Disconnect it at any time from
+your profile page.
+
+This needs the site to be reachable from the internet over HTTPS, and the
+server to be able to make outbound requests to `claude.ai`. To let other MCP
+clients sign in, add their client metadata URL prefixes to
+`MCP_OAUTH_CLIENT_URL_PREFIXES`.
 
 ## Project requirements / ideas
 

@@ -14,6 +14,7 @@ from django.contrib.messages.middleware import MessageMiddleware
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from . import models, views
 
@@ -2682,6 +2683,24 @@ class PasskeyTests(TestCase):
         self.assertEqual(passkey.sign_count, 6)
         self.assertIsNotNone(passkey.last_used_at)
 
+    def test_auth_complete_returns_to_next_only_on_this_site(self):
+        from unittest.mock import MagicMock, patch
+        models.Passkey.objects.create(
+            person=self.person, credential_id=b"cred", credential_public_key=b"k", sign_count=0)
+        for given, expected in (
+            ("/identity/o/authorize?client_id=x", "/identity/o/authorize?client_id=x"),
+            ("https://evil.example/", "/"), ("//evil.example/", "/"), ("", "/"), (None, "/"), (5, "/"),
+        ):
+            session = self.client.session
+            session["wn_auth_challenge"] = "AAAA"
+            session.save()
+            with patch("orman.views._parse_auth_credential", return_value=MagicMock()), \
+                 patch("webauthn.verify_authentication_response", return_value=MagicMock(new_sign_count=1)):
+                resp = self.client.post(
+                    "/auth/passkey/auth/complete/", content_type="application/json",
+                    data=json.dumps({"id": "Y3JlZA", "rawId": "Y3JlZA", "response": {}, "next": given}))
+            self.assertEqual(resp.json(), {"ok": True, "next": expected})
+
     def test_auth_complete_returns_400_on_verification_error(self):
         """A failed assertion returns 400 with an error field."""
         import json
@@ -2835,6 +2854,19 @@ class MCPServerTests(TestCase):
     def test_get_request_not_allowed(self):
         resp = self.client.get(reverse("mcp_endpoint"))
         self.assertEqual(resp.status_code, 405)
+
+    def test_post_without_trailing_slash_is_served_directly(self):
+        """A redirect here would turn the client's POST into a GET (405)."""
+        self.assertEqual(reverse("mcp_endpoint"), "/mcp/")
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        resp = self.client.post(
+            "/mcp", data=body, content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.admin.mcp_token}",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["result"], {})
+        resp = self.client.post("/mcp", data=body, content_type="application/json")
+        self.assertEqual(resp.status_code, 401)
 
     # ── Protocol lifecycle ───────────────────────────────────────────────
 
@@ -3241,3 +3273,244 @@ class MCPTokenTests(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {old_token}",
         )
         self.assertEqual(resp.status_code, 401)
+
+
+class MCPOAuthTests(TestCase):
+    """OAuth sign-in for MCP clients (orman/oauth.py), end to end."""
+
+    CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+    REDIRECT = "https://claude.ai/api/mcp/auth_callback"
+    VERIFIER = "v" * 64
+
+    def setUp(self):
+        from unittest import mock
+        from django.core.cache import cache
+        cache.clear()  # allauth's rate limits live here
+        self.member = _make_user(email="member@example.com")
+        patcher = mock.patch(
+            "allauth.idp.oidc.internal.cimd.fetch_metadata",
+            side_effect=lambda url: {
+                "client_id": url,
+                "client_name": "Claude",
+                "redirect_uris": [self.REDIRECT],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        self.fetch = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _authorize_params(self, **overrides):
+        import base64
+        import hashlib
+        digest = hashlib.sha256(self.VERIFIER.encode()).digest()
+        params = {
+            "response_type": "code",
+            "client_id": self.CLIENT_ID,
+            "redirect_uri": self.REDIRECT,
+            "code_challenge": base64.urlsafe_b64encode(digest).decode().rstrip("="),
+            "code_challenge_method": "S256",
+            "state": "xyz",
+            "scope": "mcp",
+            "resource": "http://testserver/mcp/",
+        }
+        params.update(overrides)
+        return {k: v for k, v in params.items() if v is not None}
+
+    def _approve(self, action="grant", **overrides):
+        from urllib.parse import parse_qs, urlsplit
+        page = self.client.get(reverse("idp:oidc:authorization"), self._authorize_params(**overrides))
+        self.assertEqual(page.status_code, 200)
+        form = page.context["form"]
+        resp = self.client.post(reverse("idp:oidc:authorization"), {
+            "request": form["request"].value(), "scopes": form["scopes"].value(), "action": action,
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(resp["Location"].startswith(self.REDIRECT))
+        return {k: v[0] for k, v in parse_qs(urlsplit(resp["Location"]).query).items()}
+
+    def _token(self, **data):
+        return self.client.post(reverse("idp:oidc:token"), {"client_id": self.CLIENT_ID, **data})
+
+    def _exchange(self, code, **overrides):
+        return self._token(**{
+            "grant_type": "authorization_code", "code": code, "redirect_uri": self.REDIRECT,
+            "code_verifier": self.VERIFIER, **overrides,
+        })
+
+    def _connect(self, **overrides):
+        self.client.force_login(self.member)
+        resp = self._exchange(self._approve(**overrides)["code"])
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.json()
+
+    def _mcp(self, token=None, method="tools/list", path="/mcp/"):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return self.client.post(
+            path, data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method}),
+            content_type="application/json", headers=headers,
+        )
+
+    # ── Discovery ────────────────────────────────────────────────────────
+
+    def test_unauthenticated_request_leads_to_matching_metadata(self):
+        import re
+        for path in ("/mcp/", "/mcp"):
+            resp = self._mcp(path=path)
+            self.assertEqual(resp.status_code, 401)
+            url = re.search(r'resource_metadata="([^"]+)"', resp["WWW-Authenticate"]).group(1)
+            data = self.client.get(url).json()
+            self.assertEqual(data["resource"], f"http://testserver{path}")
+            self.assertEqual(data["authorization_servers"], ["http://testserver"])
+
+    def test_authorization_server_metadata(self):
+        for path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+            data = self.client.get(path).json()
+            self.assertEqual(data["issuer"], "http://testserver")
+            self.assertTrue(data["client_id_metadata_document_supported"])
+            self.assertEqual(data["token_endpoint_auth_methods_supported"], ["none"])
+            self.assertEqual(data["code_challenge_methods_supported"], ["S256"])
+            self.assertEqual(data["scopes_supported"], ["mcp"])
+            self.assertNotIn("device_authorization_endpoint", data)
+            self.assertNotIn("registration_endpoint", data)
+
+    def test_unused_endpoints_are_disabled(self):
+        for path in ("/identity/o/device", "/identity/o/api/device/code", "/identity/o/logout"):
+            self.assertEqual(self.client.get(path).status_code, 404)
+            self.assertEqual(self.client.post(path).status_code, 404)
+
+    # ── Sign-in and consent ──────────────────────────────────────────────
+
+    def test_anonymous_user_is_sent_to_login_and_back(self):
+        resp = self.client.get(reverse("idp:oidc:authorization"), self._authorize_params())
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(resp["Location"].startswith(reverse("login")))
+        resp = self.client.post(resp["Location"], {
+            "username": "member@example.com", "password": "secret",
+            "next": self.client.get(resp["Location"]).context["next"],
+        }, follow=True)
+        self.assertContains(resp, "Connect Claude?")
+
+    def test_consent_page_warns_admins(self):
+        self.client.force_login(self.member)
+        url = reverse("idp:oidc:authorization")
+        self.assertNotContains(self.client.get(url, self._authorize_params()), "You're an admin")
+        self.client.force_login(_make_user(email="admin@example.com", is_admin=True))
+        self.assertContains(self.client.get(url, self._authorize_params()), "You're an admin")
+
+    def test_cancel_grants_nothing(self):
+        self.client.force_login(self.member)
+        result = self._approve(action="cancel")
+        self.assertEqual(result, {"error": "access_denied", "state": "xyz"})
+
+    def test_consent_post_requires_csrf(self):
+        from django.test import Client
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.force_login(self.member)
+        page = self.client.get(reverse("idp:oidc:authorization"), self._authorize_params())
+        resp = self.client.post(reverse("idp:oidc:authorization"), {
+            "request": page.context["form"]["request"].value(), "scopes": ["mcp"], "action": "grant",
+        })
+        self.assertEqual(resp.status_code, 403)
+
+    def test_unlisted_client_is_refused_without_being_fetched(self):
+        self.client.force_login(self.member)
+        for client_id in ("https://evil.example/oauth/x", "https://claude.ai.evil.example/oauth/x",
+                          "https://claude.ai/public/x", "https://claude.ai/oauth/../public/x"):
+            resp = self.client.get(reverse("idp:oidc:authorization"), self._authorize_params(client_id=client_id))
+            self.assertNotIn("Location", resp)
+            self.assertNotIn("Allow access", resp.content.decode())
+        self.fetch.assert_not_called()
+
+    def test_unregistered_redirect_uri_is_refused(self):
+        self.client.force_login(self.member)
+        resp = self.client.get(
+            reverse("idp:oidc:authorization"), self._authorize_params(redirect_uri="https://evil.example/cb"))
+        self.assertNotIn("Location", resp)
+        self.assertNotIn("Allow access", resp.content.decode())
+
+    def test_pkce_is_required(self):
+        self.client.force_login(self.member)
+        resp = self.client.get(reverse("idp:oidc:authorization"), self._authorize_params(
+            code_challenge=None, code_challenge_method=None))
+        self.assertIn("error=invalid_request", resp["Location"])
+        code = self._approve()["code"]
+        self.assertEqual(self._exchange(code, code_verifier="w" * 64).status_code, 400)
+
+    # ── Using the token ──────────────────────────────────────────────────
+
+    def test_token_gives_the_users_own_tools(self):
+        tokens = self._connect()
+        self.assertNotIn("id_token", tokens)
+        for path in ("/mcp/", "/mcp"):
+            resp = self._mcp(tokens["access_token"], path=path)
+            self.assertEqual(resp.status_code, 200)
+            names = {t["name"] for t in resp.json()["result"]["tools"]}
+            self.assertIn("orman_whoami", names)
+            self.assertNotIn("orman_delete", names)
+        # Admin access follows the person, not the token.
+        models.Person.objects.filter(pk=self.member.pk).update(is_admin=True)
+        names = {t["name"] for t in self._mcp(tokens["access_token"]).json()["result"]["tools"]}
+        self.assertIn("orman_delete", names)
+
+    def test_works_without_scope_or_resource_parameters(self):
+        tokens = self._connect(scope=None, resource=None)
+        self.assertEqual(self._mcp(tokens["access_token"]).status_code, 200)
+
+    def test_token_for_another_resource_is_refused(self):
+        tokens = self._connect(resource="https://other.example/mcp/")
+        self.assertEqual(self._mcp(tokens["access_token"]).status_code, 401)
+
+    def test_refresh_token_is_not_an_access_token(self):
+        self.assertEqual(self._mcp(self._connect()["refresh_token"]).status_code, 401)
+
+    def test_code_cannot_be_reused(self):
+        self.client.force_login(self.member)
+        code = self._approve()["code"]
+        self.assertEqual(self._exchange(code).status_code, 200)
+        self.assertEqual(self._exchange(code).status_code, 400)
+
+    def test_expired_token_is_refused_and_refresh_rotates(self):
+        from allauth.idp.oidc.models import Token
+        tokens = self._connect()
+        Token.objects.filter(type=Token.Type.ACCESS_TOKEN).update(
+            expires_at=timezone.now() - timedelta(seconds=1))
+        resp = self._mcp(tokens["access_token"])
+        self.assertEqual(resp.status_code, 401)
+        self.assertIn('error="invalid_token"', resp["WWW-Authenticate"])
+
+        refresh = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+        new = self._token(**refresh).json()
+        self.assertEqual(self._mcp(new["access_token"]).status_code, 200)
+        resp = self._token(**refresh)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["error"], "invalid_grant")
+
+    def test_password_change_or_deactivation_ends_access(self):
+        tokens = self._connect()
+        models.Person.objects.filter(pk=self.member.pk).update(is_active=False)
+        self.assertEqual(self._mcp(tokens["access_token"]).status_code, 401)
+        self.member.set_password("different")
+        self.member.save()  # also reactivates
+        self.assertEqual(self._mcp(tokens["access_token"]).status_code, 401)
+
+    def test_disconnect_from_profile_only_affects_own_grants(self):
+        other = _make_user(email="other@example.com")
+        mine = self._connect()
+        self.assertContains(self.client.get(reverse("profile")), "Connected apps")
+
+        self.client.force_login(other)
+        self.assertNotContains(self.client.get(reverse("profile")), "Connected apps")
+        self.client.post(reverse("disconnect_mcp_client"), {"client_id": self.CLIENT_ID})
+        self.assertEqual(self._mcp(mine["access_token"]).status_code, 200)
+
+        self.client.force_login(self.member)
+        self.client.post(reverse("disconnect_mcp_client"), {"client_id": self.CLIENT_ID})
+        self.assertEqual(self._mcp(mine["access_token"]).status_code, 401)
+        self.assertEqual(self._token(
+            grant_type="refresh_token", refresh_token=mine["refresh_token"]).status_code, 400)
+        self.assertNotContains(self.client.get(reverse("profile")), "Connected apps")
+
+    def test_profile_token_still_works(self):
+        self.assertEqual(self._mcp(str(self.member.mcp_token)).status_code, 200)

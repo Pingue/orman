@@ -4,7 +4,10 @@ Exposes the same admin operations available under /admin_*/ as MCP tools,
 over a stateless JSON-RPC HTTP endpoint at /mcp/ (wired up in urls.py /
 views.mcp_endpoint).
 
-Auth: `Authorization: Bearer <token>` where token is a Person.mcp_token.
+Auth: `Authorization: Bearer <token>` where token is either an OAuth access
+token (clients such as Claude obtain one by sending the user to log in and
+approve access — see oauth.py) or a Person.mcp_token, a long-lived token for
+clients that can't do OAuth, with the same trust model as `calendar_token`.
 Every tool call re-checks person.is_admin at call time — nothing about
 admin access is baked into the token itself, so revoking admin (or
 regenerating the token, see views.regenerate_mcp_token) cuts off
@@ -21,8 +24,6 @@ Known, deliberate limitations:
 - No file uploads. MCP tool arguments are JSON, so music parts can only be
   linked via `external_link` through this API — use the web UI to upload
   an actual file.
-- No OAuth. A single long-lived bearer token per admin, the same trust
-  model as the existing `calendar_token` field already used in this app.
 - MailingList and SocialApp are intentionally excluded from the resource
   registry below: both carry credentials (API keys / OAuth client
   secrets / service-account JSON) that shouldn't be readable through an

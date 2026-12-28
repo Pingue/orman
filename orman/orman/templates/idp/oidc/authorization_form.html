@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Connect {{ client.name }} | Orman{% endblock %}
+{% block content %}
+
+<div class="card bg-base-200 border border-base-content/30 max-w-md mx-auto">
+  <div class="card-body">
+    <h2 class="card-title">Connect {{ client.name }}?</h2>
+
+    {% if form.errors %}
+      <div class="alert alert-error text-sm">Something went wrong. Please start again from {{ client.name }}.</div>
+    {% endif %}
+
+    <p>
+      <strong>{{ client.name }}</strong> wants to use Orman as you
+      (<strong>{{ request.user.email }}</strong>).
+    </p>
+    {% if request.user.is_admin %}
+      <div class="alert alert-warning text-sm">
+        You're an admin, so it will be able to view, change and delete everything you can,
+        including members' details.
+      </div>
+    {% else %}
+      <p class="text-sm opacity-70">
+        It will be able to view events, music and polls, and change your own profile, RSVPs and poll answers.
+      </p>
+    {% endif %}
+    <p class="text-sm opacity-70">
+      Only continue if you just started this from {{ client.name }}. You can disconnect it from your profile page.
+    </p>
+    <p class="text-xs opacity-60 break-all">App ID: {{ client.id }}</p>
+
+    <form method="post" action="{% url 'idp:oidc:authorization' %}">
+      {% csrf_token %}
+      {{ form.request.as_hidden }}
+      {{ form.scopes.as_hidden }}
+      <div class="card-actions justify-end pt-2">
+        <button type="submit" name="action" value="cancel" class="btn btn-ghost">Cancel</button>
+        <button type="submit" name="action" value="grant" class="btn btn-primary">Allow access</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% endblock %}

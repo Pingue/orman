@@ -1,5 +1,5 @@
 Django>=6.1.4,<7.0
-django-allauth[socialaccount]==65.23.2
+django-allauth[idp-oidc,socialaccount]==65.23.2
 django-browser-reload==1.21.0
 django-ses>=4.11.1,<5
 django-tailwind==4.6.0
