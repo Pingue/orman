@@ -2836,6 +2836,19 @@ class MCPServerTests(TestCase):
         resp = self.client.get(reverse("mcp_endpoint"))
         self.assertEqual(resp.status_code, 405)
 
+    def test_post_without_trailing_slash_is_served_directly(self):
+        """A redirect here would turn the client's POST into a GET (405)."""
+        self.assertEqual(reverse("mcp_endpoint"), "/mcp/")
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        resp = self.client.post(
+            "/mcp", data=body, content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.admin.mcp_token}",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["result"], {})
+        resp = self.client.post("/mcp", data=body, content_type="application/json")
+        self.assertEqual(resp.status_code, 401)
+
     # ── Protocol lifecycle ───────────────────────────────────────────────
 
     def test_initialize(self):

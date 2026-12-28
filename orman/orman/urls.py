@@ -39,6 +39,9 @@ urlpatterns = [
 
     # MCP server (bearer-token authenticated — see mcp_server.py).
     path("mcp/", views.mcp_endpoint, name="mcp_endpoint"),
+    # Also served without the slash: APPEND_SLASH's 301 makes most HTTP clients
+    # retry the POST as a GET, which this POST-only endpoint answers with a 405.
+    path("mcp", views.mcp_endpoint),
 
     # Member-facing pages (top-left navbar dropdown).
     path("profile/", views.profile, name="profile"),
