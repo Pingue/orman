@@ -10,6 +10,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -27,7 +28,7 @@ def admin_required(view_func):
 
 from django.conf import settings as _settings
 from django.contrib.auth import login as _auth_login
-from . import crud, forms, mcp_server, models
+from . import crud, forms, mcp_server, models, oauth
 
 # ── iCal helpers ────────────────────────────────────────────────────────────
 
@@ -268,7 +269,12 @@ def passkey_auth_complete(request):
     passkey.save(update_fields=["sign_count", "last_used_at"])
 
     _auth_login(request, passkey.person, backend="orman.backends.CaseInsensitiveEmailBackend")
-    return JsonResponse({"ok": True, "next": "/"})
+    next_url = data.get("next")
+    if not isinstance(next_url, str) or not url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure(),
+    ):
+        next_url = "/"
+    return JsonResponse({"ok": True, "next": next_url})
 
 
 @login_required
@@ -285,7 +291,8 @@ def passkey_delete(request, passkey_id):
 def mcp_endpoint(request):
     """MCP (Model Context Protocol) JSON-RPC endpoint — see mcp_server.py.
 
-    Authenticated by `Authorization: Bearer <mcp_token>` rather than a
+    Authenticated by `Authorization: Bearer <token>`, where the token is
+    either a Person.mcp_token or an OAuth access token (see oauth.py), not a
     session, so it's CSRF-exempt like any other bearer-token API (there's
     no cookie for a third-party site to ride along with).
     """
@@ -293,15 +300,17 @@ def mcp_endpoint(request):
     if not auth.startswith("Bearer "):
         return JsonResponse(
             {"error": "Missing or invalid Authorization header. Expected 'Bearer <token>'."},
-            status=401, headers={"WWW-Authenticate": 'Bearer realm="orman-mcp"'},
+            status=401, headers={"WWW-Authenticate": oauth.www_authenticate(request)},
         )
     token = auth[len("Bearer "):].strip()
     try:
         person = models.Person.objects.get(mcp_token=token, is_active=True)
     except (models.Person.DoesNotExist, ValueError, ValidationError):
+        person = oauth.person_for_access_token(request, token)
+    if person is None:
         return JsonResponse(
             {"error": "Invalid or revoked token."},
-            status=401, headers={"WWW-Authenticate": 'Bearer realm="orman-mcp"'},
+            status=401, headers={"WWW-Authenticate": oauth.www_authenticate(request, "invalid_token")},
         )
     # Any active Person can authenticate — admin-only tools are gated per-tool
     # inside mcp_server.py (both hidden from tools/list and rejected on
@@ -479,7 +488,10 @@ def profile(request):
     else:
         form = forms.ProfileForm(instance=request.user)
     theme_form = forms.ThemeForm(instance=request.user)
-    return render(request, "profile.html", {"person": request.user, "form": form, "theme_form": theme_form})
+    return render(request, "profile.html", {
+        "person": request.user, "form": form, "theme_form": theme_form,
+        "mcp_clients": oauth.connected_clients(request.user),
+    })
 
 
 @login_required
@@ -496,6 +508,15 @@ def update_theme(request):
             themeStyle=form.cleaned_data["themeStyle"]
         )
         messages.success(request, "Theme updated.")
+    return redirect("profile")
+
+
+@login_required
+@require_POST
+def disconnect_mcp_client(request):
+    """Revoke every OAuth token the current user has granted to one MCP client."""
+    oauth.disconnect_client(request.user, request.POST.get("client_id", ""))
+    messages.success(request, "App disconnected. It can no longer access your account.")
     return redirect("profile")
 
 

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Couldn't connect | Orman{% endblock %}
+{% block content %}
+
+<div class="card bg-base-200 border border-base-content/30 max-w-md mx-auto">
+  <div class="card-body">
+    <h2 class="card-title">Couldn't connect the app</h2>
+    <p>The app's sign-in request wasn't accepted, so nothing has been shared with it.</p>
+    <p class="text-sm opacity-70">{% if error_form %}{{ error_form.errors }}{% else %}{{ error.description }}{% endif %}</p>
+  </div>
+</div>
+
+{% endblock %}

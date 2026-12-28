@@ -11,6 +11,7 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
       DB_PATH: /app/db/db.sqlite3
       DEBUG: ${DEBUG:-False}
+      MCP_OAUTH_CLIENT_URL_PREFIXES: ${MCP_OAUTH_CLIENT_URL_PREFIXES:-https://claude.ai/oauth/}
       # Email (optional — defaults to console backend if not set)
       EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.console.EmailBackend}
       EMAIL_HOST: ${EMAIL_HOST:-localhost}

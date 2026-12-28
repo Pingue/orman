@@ -62,6 +62,8 @@ INSTALLED_APPS = [
     "allauth",
     "allauth.account",
     "allauth.socialaccount",
+    # OAuth sign-in for the MCP endpoint (see orman/oauth.py).
+    "allauth.idp.oidc",
     # Uncomment providers as needed:
     # "allauth.socialaccount.providers.google",
     # "allauth.socialaccount.providers.github",
@@ -216,6 +218,22 @@ if SOCIAL_LOGIN_ENABLED:
 ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*", "password1*", "password2*"]
 ACCOUNT_EMAIL_VERIFICATION = "none"
+
+# OAuth provider for the MCP endpoint (see orman/oauth.py). Only clients whose
+# client_id URL starts with one of these prefixes may ask users for access.
+MCP_OAUTH_CLIENT_URL_PREFIXES = [
+    p.strip() for p in os.environ.get(
+        "MCP_OAUTH_CLIENT_URL_PREFIXES", "https://claude.ai/oauth/"
+    ).split(",") if p.strip()
+]
+IDP_OIDC_ADAPTER = "orman.oauth.MCPOAuthAdapter"
+IDP_OIDC_CIMD_ENABLED = True
+IDP_OIDC_AUTH_METHODS = ["none"]  # public clients only, protected by PKCE
+IDP_OIDC_SCOPE_CHOICES = [("mcp", "Use Orman on your behalf")]
+IDP_OIDC_DEFAULT_SCOPES = ["mcp"]
+IDP_OIDC_ACCESS_TOKEN_EXPIRES_IN = 60 * 60
+# Rotated on every use, so this only ends connections left idle this long.
+IDP_OIDC_REFRESH_TOKEN_EXPIRES_IN = 90 * 24 * 60 * 60
 
 # Provider credentials go in environment-specific settings, e.g.:
 # SOCIALACCOUNT_PROVIDERS = {
